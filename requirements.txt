@@ -1,0 +1,7 @@
+# Core runtime dependencies for TeleBridge.
+# Prefer installing the package itself:
+#   pip install telebridge
+# This file exists for git-clone installs:  pip install -r requirements.txt
+telethon>=1.30
+aiogram>=3.0
+python-dotenv>=1.0

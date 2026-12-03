@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import logging
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -14,7 +15,7 @@ from telebridge.errors import ConfigurationError, TeleBridgeError
 class PluginLoader:
     """Load plugin modules from a directory on disk."""
 
-    def __init__(self, logger: object) -> None:
+    def __init__(self, logger: logging.Logger) -> None:
         self.logger = logger
         self.loaded_modules: dict[str, ModuleType] = {}
 

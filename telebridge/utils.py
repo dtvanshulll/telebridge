@@ -7,8 +7,9 @@ import functools
 import logging
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -163,7 +164,11 @@ class DuplicateMessageTracker:
         self._lock = asyncio.Lock()
 
     async def extra_delay(self, key: str | None) -> float:
-        """Return an extra delay when the same payload repeats too often."""
+        """Return an extra delay when the same payload repeats too often.
+
+        ``limit`` identical payloads are allowed within ``period``; further
+        repeats within the window get an escalating cooldown.
+        """
 
         if not key or self.limit <= 0:
             return 0.0
@@ -175,8 +180,8 @@ class DuplicateMessageTracker:
                 seen.popleft()
 
             delay = 0.0
-            if len(seen) >= self.limit - 1:
-                delay = float(min(5, len(seen) - self.limit + 2))
+            if len(seen) >= self.limit:
+                delay = float(min(5, len(seen) - self.limit + 1))
 
             seen.append(now)
             return delay

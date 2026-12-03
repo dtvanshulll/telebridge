@@ -233,12 +233,13 @@ class TeleBridgeConfig:
                 errors.append("API_ID must be a positive integer.")
         if self.api_id is not None and not self.api_hash:
             errors.append("Invalid Telegram API credentials.\nCheck API_ID and API_HASH.")
-        if self.api_hash is not None:
-            if not isinstance(self.api_hash, str) or len(self.api_hash.strip()) != API_HASH_LENGTH:
-                errors.append(
-                    "Invalid Telegram API credentials.\n"
-                    f"Check API_ID and API_HASH. API_HASH must be a {API_HASH_LENGTH}-character string."
-                )
+        if self.api_hash is not None and (
+            not isinstance(self.api_hash, str) or len(self.api_hash.strip()) != API_HASH_LENGTH
+        ):
+            errors.append(
+                "Invalid Telegram API credentials.\n"
+                f"Check API_ID and API_HASH. API_HASH must be a {API_HASH_LENGTH}-character string."
+            )
         if self.owner_id is not None and self.owner_id <= 0:
             errors.append("owner_id must be a positive integer.")
         if self.rate_limit <= 0:

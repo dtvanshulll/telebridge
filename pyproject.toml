@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "telebridge"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Unified Telegram Bot and Userbot automation framework"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,22 +26,30 @@ classifiers = [
   "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
-  "telethon>=1.30",
-  "aiogram>=3.0",
-  "python-dotenv",
+  "python-dotenv>=1.0",
 ]
 
+[project.scripts]
+telebridge = "telebridge.cli:main"
+
 [project.urls]
-Homepage = "https://github.com/dtvanshull/telebridge"
-Repository = "https://github.com/dtvanshull/telebridge"
-Documentation = "https://github.com/dtvanshull/telebridge"
-Issues = "https://github.com/dtvanshull/telebridge/issues"
+Homepage = "https://github.com/dtvanshulll/telebridge"
+Repository = "https://github.com/dtvanshulll/telebridge"
+Documentation = "https://github.com/dtvanshulll/telebridge"
+Issues = "https://github.com/dtvanshulll/telebridge/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "telebridge.version.version" }
 
 [project.optional-dependencies]
+bot = ["aiogram>=3.0"]
+userbot = ["telethon>=1.30"]
+all = ["aiogram>=3.0", "telethon>=1.30"]
 dev = [
   "build>=1.2.2",
   "pytest>=8.0.0",
   "pytest-asyncio>=0.23.0",
+  "pytest-cov>=5.0.0",
   "tomli>=2.0.1; python_version < '3.11'",
   "twine>=5.1.1",
 ]
@@ -56,3 +64,29 @@ include = ["telebridge", "telebridge.*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",
+    "SIM117",
+]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_ignores = false
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["telethon.*", "aiogram.*"]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["telebridge"]

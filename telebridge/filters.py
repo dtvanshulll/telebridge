@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Pattern
+from re import Pattern
+from typing import Any
 
 FILTER_ATTR = "_telebridge_filters"
 HANDLER_ATTR = "_telebridge_handlers"
