@@ -40,10 +40,17 @@ TeleBridge approach:
 - Unified API for bot + userbot
 - Async-first architecture
 - Decorator-based command system
+- Edited-message handlers (`@app.edited`)
+- Message reactions (`ctx.react("👍")`)
+- Formatting support (`parse_mode`) on reply/send/edit
+- Bot command menu registration (`await app.set_commands(...)`)
 - Plugin architecture
 - Middleware system
+- Per-user cooldowns (`@app.command("ping", cooldown=5)`)
+- Per-chat/user state storage (`ctx.state`)
 - Built-in background scheduler
 - Automatic userbot login
+- CLI: `telebridge login` generates a session string
 - Safe request queue (rate limit handling)
 
 ---
@@ -54,12 +61,21 @@ TeleBridge approach:
 pip install telebridge
 ````
 
+Install only what you use:
+
+```bash
+pip install "telebridge[bot]"      # bot backend only (aiogram)
+pip install "telebridge[userbot]"  # userbot backend only (telethon)
+pip install "telebridge[all]"      # both backends
+```
+
 or
 
 ```bash
 git clone https://github.com/dtvanshulll/telebridge.git
 cd telebridge
 pip install -r requirements.txt
+pip install -e .
 ```
 
 ---
@@ -111,6 +127,87 @@ async def hello(ctx):
 ```python
 app.run()
 ```
+
+### Formatting (parse_mode)
+
+```python
+@app.command("fancy")
+async def fancy(ctx):
+    await ctx.reply("<b>Hello</b> from TeleBridge", parse_mode="HTML")
+```
+
+Works on `ctx.reply`, `ctx.edit`, and `MessageHandle.edit` on both backends
+(`"HTML"`, `"Markdown"`, `"MarkdownV2"` for bots; `"md"`/`"html"`/`None` for userbots).
+
+### Edited messages
+
+```python
+@app.edited()
+async def on_edit(ctx):
+    await ctx.reply("I saw that edit!")
+```
+
+All matching edited handlers run (not just the first). Filters and `owner=True`
+work the same as commands.
+
+### Reactions
+
+```python
+@app.command("like")
+async def like(ctx):
+    await ctx.react("👍")
+```
+
+Uses Bot API 7.0 `setMessageReaction` on bots and `SendReactionRequest` on userbots.
+
+### Bot command menu
+
+```python
+async def main():
+    await app.set_commands([
+        ("start", "Start the bot"),
+        ("help", "Show help"),
+    ])
+```
+
+Registers the commands users see in Telegram's menu button (bot backend only).
+
+### Cooldowns
+
+```python
+@app.command("ping", cooldown=5.0)
+async def ping(ctx):
+    await ctx.reply("pong")
+```
+
+The cooldown is enforced per chat and user: one spammy user cannot lock the
+command for everyone. Works on `@app.command` and `@app.button`.
+
+### Per-chat/user state
+
+```python
+@app.command("signup")
+async def signup(ctx):
+    ctx.state["step"] = "awaiting_email"
+    await ctx.reply("What is your email?")
+```
+
+`ctx.state` is a plain dict scoped to the current backend, chat, and user.
+It lives in memory for the process lifetime — persist important data yourself.
+
+### CLI
+
+```bash
+# Generate a session string for the userbot backend:
+telebridge login
+
+# Print the installed version:
+telebridge version
+```
+
+`telebridge login` asks for your API ID/hash and phone, handles the login code
+and two-step verification, and prints a `TELEBRIDGE_SESSION_STRING=...` line
+ready to paste into your `.env`.
 
 ---
 
