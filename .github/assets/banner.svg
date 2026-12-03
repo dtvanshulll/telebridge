@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="TeleBridge: one framework for Telegram bots and userbots">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a">
+        <animate attributeName="stop-color" values="#0f172a;#1e1b4b;#172554;#0f172a" dur="10s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="100%" stop-color="#1e3a8a">
+        <animate attributeName="stop-color" values="#1e3a8a;#312e81;#155e75;#1e3a8a" dur="10s" repeatCount="indefinite"/>
+      </stop>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#7dd3fc"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="300" fill="url(#bg)"/>
+
+  <!-- faint grid dots -->
+  <g fill="#334155" opacity="0.35">
+    <circle cx="80" cy="60" r="1.5"/><circle cx="200" cy="240" r="1.5"/><circle cx="1120" cy="70" r="1.5"/>
+    <circle cx="1040" cy="230" r="1.5"/><circle cx="640" cy="40" r="1.5"/><circle cx="900" cy="50" r="1.5"/>
+  </g>
+
+  <!-- paper plane, gently floating -->
+  <g transform="translate(190,150)">
+    <animateTransform attributeName="transform" type="translate" additive="sum" values="0 0; 0 -8; 0 0" dur="4s" repeatCount="indefinite"/>
+    <path d="M -55 -30 L 65 -55 L 15 45 L -8 8 Z" fill="#38bdf8"/>
+    <path d="M -55 -30 L 15 45 L -8 8 L -12 -14 Z" fill="#0ea5e9"/>
+    <path d="M -8 8 L 12 22 L 15 45 Z" fill="#7dd3fc"/>
+    <!-- motion trail -->
+    <path d="M -150 10 Q -110 -6 -60 -22" stroke="#38bdf8" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.5" stroke-dasharray="120 200">
+      <animate attributeName="stroke-dashoffset" values="320;0" dur="4s" repeatCount="indefinite"/>
+    </path>
+  </g>
+
+  <!-- title -->
+  <text x="330" y="145" font-family="'Segoe UI','Helvetica Neue',Arial,sans-serif" font-size="72" font-weight="700" fill="url(#title)">TeleBridge</text>
+
+  <!-- tagline -->
+  <text x="333" y="196" font-family="'Segoe UI','Helvetica Neue',Arial,sans-serif" font-size="27" fill="#94a3b8">One framework for Telegram bots and userbots</text>
+
+  <!-- animated underline -->
+  <rect x="333" y="216" height="4" rx="2" fill="#38bdf8" width="0">
+    <animate attributeName="width" values="0;540;540;0" keyTimes="0;0.35;0.85;1" dur="7s" repeatCount="indefinite"/>
+  </rect>
+
+  <!-- bottom labels -->
+  <g font-family="'Segoe UI',Arial,sans-serif" font-size="20" fill="#64748b">
+    <text x="333" y="262">aiogram</text>
+    <text x="445" y="262">+</text>
+    <text x="480" y="262">telethon</text>
+    <text x="625" y="262">=</text>
+    <text x="660" y="262" fill="#38bdf8">one API</text>
+  </g>
+</svg>
