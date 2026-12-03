@@ -53,6 +53,23 @@ class EditedHandler(BaseHandler):
         return True
 
 
+@dataclass(slots=True)
+class AlbumHandler(BaseHandler):
+    def matches(self, _: Any = None) -> bool:
+        return True
+
+
+VALID_CHAT_ACTION_KINDS = ("join", "leave", "title", "pin")
+
+
+@dataclass(slots=True)
+class ChatActionHandler(BaseHandler):
+    kinds: tuple[str, ...] = ()
+
+    def matches(self, kind: str | None) -> bool:
+        return kind is not None and kind in self.kinds
+
+
 class Router:
     """Register and dispatch command handlers, button handlers, and inline handlers."""
 
@@ -62,6 +79,8 @@ class Router:
         self.button_handlers: list[ButtonHandler] = []
         self.inline_handlers: list[InlineHandler] = []
         self.edited_handlers: list[EditedHandler] = []
+        self.album_handlers: list[AlbumHandler] = []
+        self.chat_action_handlers: list[ChatActionHandler] = []
         self.middlewares: list[MiddlewareCallback] = []
         self._cooldowns: dict[tuple[int, Any, Any], float] = {}
         self._cooldown_lock = asyncio.Lock()
@@ -164,6 +183,57 @@ class Router:
 
         return decorator
 
+    def album(
+        self,
+        *filters: FilterSpec,
+        owner: bool = False,
+    ) -> Callable[[HandlerCallback], HandlerCallback]:
+        """Register a handler for media groups/albums (all matching handlers run)."""
+
+        def decorator(func: HandlerCallback) -> HandlerCallback:
+            handler = AlbumHandler(
+                callback=error_boundary(self.logger)(func),
+                filters=self._collect_filters(func, list(filters)),
+                owner_only=owner,
+            )
+            self.album_handlers.append(handler)
+            self._track_handler(func, handler)
+            self.logger.debug("Album handler registered: %s", func.__name__)
+            return func
+
+        return decorator
+
+    def chat_action(
+        self,
+        *kinds: str,
+        owner: bool = False,
+    ) -> Callable[[HandlerCallback], HandlerCallback]:
+        """Register a handler for chat actions: join, leave, title, or pin."""
+
+        normalized = tuple(kind.lower() for kind in kinds if kind)
+        invalid = [kind for kind in normalized if kind not in VALID_CHAT_ACTION_KINDS]
+        if invalid:
+            raise ValueError(
+                f"Unknown chat action kind(s): {', '.join(invalid)}. "
+                f"Valid kinds: {', '.join(VALID_CHAT_ACTION_KINDS)}"
+            )
+        if not normalized:
+            raise ValueError("At least one chat action kind is required")
+
+        def decorator(func: HandlerCallback) -> HandlerCallback:
+            handler = ChatActionHandler(
+                kinds=normalized,
+                callback=error_boundary(self.logger)(func),
+                filters=self._collect_filters(func, []),
+                owner_only=owner,
+            )
+            self.chat_action_handlers.append(handler)
+            self._track_handler(func, handler)
+            self.logger.debug("Chat action handler registered: %s -> %s", func.__name__, normalized)
+            return func
+
+        return decorator
+
     def middleware(self, func: MiddlewareCallback) -> MiddlewareCallback:
         self.middlewares.append(func)
         self.logger.debug("Middleware registered: %s", func.__name__)
@@ -227,6 +297,29 @@ class Router:
             await self._run_handler(handler.callback, ctx)
             handled = True
         return handled
+
+    async def dispatch_album(self, ctx: Any) -> bool:
+        """Run every album handler whose filters pass."""
+
+        handled = False
+        for handler in self.album_handlers:
+            if not await self._passes_filters(handler, ctx):
+                continue
+            await self._run_handler(handler.callback, ctx)
+            handled = True
+        return handled
+
+    async def dispatch_chat_action(self, ctx: Any) -> bool:
+        for handler in self.chat_action_handlers:
+            if not handler.matches(getattr(ctx, "chat_action", None)):
+                continue
+            if not await self._passes_filters(handler, ctx):
+                continue
+            if not await self._cooldown_ready(handler, ctx):
+                continue
+            await self._run_handler(handler.callback, ctx)
+            return True
+        return False
 
     def _split_items(self, items: tuple[str | FilterSpec, ...]) -> tuple[list[str], list[FilterSpec]]:
         names: list[str] = []

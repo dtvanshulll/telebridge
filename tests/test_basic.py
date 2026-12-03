@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -540,3 +541,209 @@ async def test_context_state_is_scoped_per_backend_chat_and_user():
     cleared = local_app.state.clear(("bot", 100, 1))
     assert cleared == {"step": "awaiting_email"}
     assert ctx_one.state == {}
+
+
+@pytest.mark.asyncio
+async def test_bot_album_messages_are_grouped_and_dispatched():
+    logger = configure_logging("DEBUG", "telebridge-test-album")
+    runtime_app = SimpleNamespace(config=TeleBridgeConfig(album_grouping_delay=0.01))
+    client = UnifiedClient(runtime_app, runtime_app.config, logger)
+
+    dispatched: list[object] = []
+
+    class RecordingRouter:
+        async def dispatch_album(self, ctx):
+            dispatched.append(ctx)
+
+    client._router = RecordingRouter()
+
+    def album_message(message_id, caption=None):
+        return SimpleNamespace(
+            message_id=message_id,
+            caption=caption,
+            text=None,
+            chat=SimpleNamespace(id=100, type="supergroup"),
+            from_user=SimpleNamespace(id=200),
+            media_group_id="group-1",
+        )
+
+    await client._on_bot_message(album_message(1, caption="look"))
+    await client._on_bot_message(album_message(2))
+
+    # The debounce timer fires asynchronously; give it a moment.
+    await asyncio.sleep(0.05)
+
+    assert len(dispatched) == 1
+    ctx = dispatched[0]
+    assert ctx.backend == "bot"
+    assert len(ctx.messages) == 2
+    assert ctx.message_id == 1
+    assert ctx.text == "look"
+
+
+@pytest.mark.asyncio
+async def test_userbot_album_event_dispatches_all_messages():
+    logger = configure_logging("DEBUG", "telebridge-test-album-user")
+    runtime_app = SimpleNamespace(config=TeleBridgeConfig())
+    client = UnifiedClient(runtime_app, runtime_app.config, logger)
+
+    dispatched: list[object] = []
+
+    class RecordingRouter:
+        async def dispatch_album(self, ctx):
+            dispatched.append(ctx)
+
+    client._router = RecordingRouter()
+
+    event = SimpleNamespace(
+        messages=[SimpleNamespace(id=1, raw_text="album caption", sender_id=7)],
+        chat_id=100,
+    )
+    async def get_chat():
+        return SimpleNamespace(id=100, title="Chat", broadcast=False, megagroup=True)
+
+    event.get_chat = get_chat
+
+    await client._on_user_album(event)
+
+    assert len(dispatched) == 1
+    ctx = dispatched[0]
+    assert ctx.backend == "userbot"
+    assert len(ctx.messages) == 1
+    assert ctx.text == "album caption"
+    assert ctx.chat_type == "supergroup"
+
+
+@pytest.mark.asyncio
+async def test_bot_service_messages_dispatch_chat_actions():
+    logger = configure_logging("DEBUG", "telebridge-test-actions")
+    runtime_app = SimpleNamespace(config=TeleBridgeConfig())
+    client = UnifiedClient(runtime_app, runtime_app.config, logger)
+
+    dispatched: list[tuple[str, int | None]] = []
+
+    class RecordingRouter:
+        async def dispatch_chat_action(self, ctx):
+            dispatched.append((ctx.chat_action, ctx.user_id))
+
+    client._router = RecordingRouter()
+
+    join_message = SimpleNamespace(
+        new_chat_members=[SimpleNamespace(id=11), SimpleNamespace(id=12)],
+        left_chat_member=None,
+        new_chat_title=None,
+        pinned_message=None,
+        text=None,
+        caption=None,
+        chat=SimpleNamespace(id=100, type="supergroup"),
+        from_user=SimpleNamespace(id=1),
+        message_id=5,
+    )
+    await client._on_bot_message(join_message)
+    assert dispatched == [("join", 11), ("join", 12)]
+
+    leave_message = SimpleNamespace(
+        new_chat_members=None,
+        left_chat_member=SimpleNamespace(id=11),
+        new_chat_title=None,
+        pinned_message=None,
+        text=None,
+        caption=None,
+        chat=SimpleNamespace(id=100, type="supergroup"),
+        from_user=SimpleNamespace(id=1),
+        message_id=6,
+    )
+    await client._on_bot_message(leave_message)
+    assert dispatched[-1] == ("leave", 11)
+
+    title_message = SimpleNamespace(
+        new_chat_members=None,
+        left_chat_member=None,
+        new_chat_title="New name",
+        pinned_message=None,
+        text=None,
+        caption=None,
+        chat=SimpleNamespace(id=100, type="supergroup"),
+        from_user=SimpleNamespace(id=1),
+        message_id=7,
+    )
+    await client._on_bot_message(title_message)
+    assert dispatched[-1] == ("title", 1)
+
+    pin_message = SimpleNamespace(
+        new_chat_members=None,
+        left_chat_member=None,
+        new_chat_title=None,
+        pinned_message=SimpleNamespace(text="pinned body"),
+        text=None,
+        caption=None,
+        chat=SimpleNamespace(id=100, type="supergroup"),
+        from_user=SimpleNamespace(id=1),
+        message_id=8,
+    )
+    await client._on_bot_message(pin_message)
+    assert dispatched[-1] == ("pin", 1)
+
+
+@pytest.mark.asyncio
+async def test_userbot_chat_action_event_maps_kinds():
+    logger = configure_logging("DEBUG", "telebridge-test-actions-user")
+    runtime_app = SimpleNamespace(config=TeleBridgeConfig())
+    client = UnifiedClient(runtime_app, runtime_app.config, logger)
+
+    dispatched: list[tuple[str, int | None]] = []
+
+    class RecordingRouter:
+        async def dispatch_chat_action(self, ctx):
+            dispatched.append((ctx.chat_action, ctx.user_id))
+
+    client._router = RecordingRouter()
+
+    join_event = SimpleNamespace(user_joined=True, user_left=False, user_kicked=False,
+                                 user_added=False, new_title=None, new_pin=False, user_ids=[31, 32])
+    async def join_get_chat():
+        return SimpleNamespace(id=100, title="Chat", broadcast=False, megagroup=True)
+
+    join_event.get_chat = join_get_chat
+    await client._on_user_chat_action(join_event)
+    assert dispatched == [("join", 31), ("join", 32)]
+
+    title_event = SimpleNamespace(user_joined=False, user_left=False, user_kicked=False,
+                                  user_added=False, new_title="Fresh title", new_pin=False, user_ids=[])
+    async def title_get_chat():
+        return SimpleNamespace(id=100, title="Fresh title", broadcast=False, megagroup=True)
+
+    title_event.get_chat = title_get_chat
+    await client._on_user_chat_action(title_event)
+    assert dispatched[-1] == ("title", None)
+
+
+@pytest.mark.asyncio
+async def test_chat_action_router_matches_kinds():
+    local_app = TeleBridgeApp()
+    seen: list[str] = []
+
+    @local_app.chat_action("join")
+    async def on_join(ctx):
+        seen.append("join")
+
+    @local_app.chat_action("leave", "title")
+    async def on_exit(ctx):
+        seen.append("exit")
+
+    with pytest.raises(ValueError, match="Unknown chat action"):
+        @local_app.chat_action("dance")
+        async def bad(ctx):
+            return ctx
+
+    client = StubClient()
+
+    def action_ctx(kind):
+        ctx = build_context(local_app=local_app, client=client)
+        ctx.chat_action = kind
+        return ctx
+
+    assert await local_app.router.dispatch_chat_action(action_ctx("join")) is True
+    assert await local_app.router.dispatch_chat_action(action_ctx("leave")) is True
+    assert await local_app.router.dispatch_chat_action(action_ctx("pin")) is False
+    assert seen == ["join", "exit"]

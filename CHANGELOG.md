@@ -3,6 +3,9 @@
 ## 0.2.0
 
 ### Added
+- `@app.album` handler: Telethon `events.Album` natively; aiogram media groups are buffered by `media_group_id` and dispatched as one event (`album_grouping_delay` config, default 0.75s)
+- `@app.chat_action("join" | "leave" | "title" | "pin")`: Telethon `events.ChatAction` and aiogram service messages, unified into one event kind
+- `ctx.messages` carries all album messages; `ctx.chat_action` carries the action kind
 - `telebridge` CLI with `login` (interactive session-string generation) and `version` commands
 - Optional dependency extras: `telebridge[bot]`, `telebridge[userbot]`, `telebridge[all]`
 - Per-user cooldowns: `@app.command("ping", cooldown=5.0)` and `@app.button(..., cooldown=...)`

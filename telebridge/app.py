@@ -65,6 +65,7 @@ class TeleBridgeApp:
         queue_size: int | None = None,
         identical_message_limit: int | None = None,
         identical_message_window: float | None = None,
+        album_grouping_delay: float | None = None,
     ) -> TeleBridgeApp:
         """Load configuration and rebuild runtime state."""
 
@@ -89,6 +90,7 @@ class TeleBridgeApp:
                 "queue_size": queue_size,
                 "identical_message_limit": identical_message_limit,
                 "identical_message_window": identical_message_window,
+                "album_grouping_delay": album_grouping_delay,
             },
         )
         self._refresh_runtime()
@@ -124,6 +126,16 @@ class TeleBridgeApp:
         """Register an edited-message handler (all matching handlers run)."""
 
         return self.router.edited(*filters, owner=owner)
+
+    def album(self, *filters: Any, owner: bool = False) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+        """Register a media-group/album handler (all matching handlers run)."""
+
+        return self.router.album(*filters, owner=owner)
+
+    def chat_action(self, *kinds: str, owner: bool = False) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+        """Register a chat-action handler: join, leave, title, or pin."""
+
+        return self.router.chat_action(*kinds, owner=owner)
 
     async def set_commands(self, commands: list[tuple[str, str]]) -> Any:
         """Register the bot's command menu, e.g. ``await app.set_commands([("start", "Start the bot")])``."""

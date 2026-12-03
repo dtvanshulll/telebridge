@@ -33,6 +33,7 @@ ENV_ALIASES = {
     "telebridge_queue_size": "queue_size",
     "telebridge_identical_message_limit": "identical_message_limit",
     "telebridge_identical_message_window": "identical_message_window",
+    "telebridge_album_grouping_delay": "album_grouping_delay",
 }
 FALSE_VALUES = {"0", "false", "no", "off"}
 BOT_TOKEN_PATTERN = re.compile(r"^\d+:[A-Za-z0-9_-]{35,}$")
@@ -47,6 +48,7 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_QUEUE_SIZE = 100
 DEFAULT_IDENTICAL_MESSAGE_LIMIT = 3
 DEFAULT_IDENTICAL_MESSAGE_WINDOW = 60.0
+DEFAULT_ALBUM_GROUPING_DELAY = 0.75
 logger = logging.getLogger("telebridge")
 
 
@@ -181,6 +183,7 @@ class TeleBridgeConfig:
     queue_size: int = DEFAULT_QUEUE_SIZE
     identical_message_limit: int = DEFAULT_IDENTICAL_MESSAGE_LIMIT
     identical_message_window: float = DEFAULT_IDENTICAL_MESSAGE_WINDOW
+    album_grouping_delay: float = DEFAULT_ALBUM_GROUPING_DELAY
 
     def __post_init__(self) -> None:
         prefixes = self.command_prefixes
@@ -258,6 +261,8 @@ class TeleBridgeConfig:
             errors.append("identical_message_limit must be a positive integer.")
         if self.identical_message_window <= 0:
             errors.append("identical_message_window must be a positive number.")
+        if self.album_grouping_delay <= 0:
+            errors.append("album_grouping_delay must be a positive number.")
         return errors
 
     def validate(self, *, require_client: bool = False) -> None:
@@ -336,6 +341,9 @@ def load_config(
     values["identical_message_window"] = _float_or_none(values.get("identical_message_window"))
     if values["identical_message_window"] is None:
         values["identical_message_window"] = DEFAULT_IDENTICAL_MESSAGE_WINDOW
+    values["album_grouping_delay"] = _float_or_none(values.get("album_grouping_delay"))
+    if values["album_grouping_delay"] is None:
+        values["album_grouping_delay"] = DEFAULT_ALBUM_GROUPING_DELAY
     values["auto_load_plugins"] = _parse_bool(
         values.get("auto_load_plugins"),
         DEFAULT_AUTO_LOAD_PLUGINS,

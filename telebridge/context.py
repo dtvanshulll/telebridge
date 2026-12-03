@@ -57,6 +57,8 @@ class Context:
     callback_query: Any = None
     inline_query: Any = None
     event: Any = None
+    messages: list[Any] = field(default_factory=list)
+    chat_action: str | None = None
 
     @property
     def is_private(self) -> bool:

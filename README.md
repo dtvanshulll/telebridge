@@ -91,6 +91,8 @@ If you only ever need a plain bot and you like aiogram's router style, use aiogr
 - Declarative filters: `filters.private`, `filters.group`, `filters.admin`, `filters.regex(...)`
 - Middleware chain around every handler
 - Message reactions (`ctx.react("👍")`)
+- Album/media-group handlers (`@app.album`)
+- Chat-action events: joins, leaves, title changes, pins (`@app.chat_action("join")`)
 - Formatting with `parse_mode` (HTML / Markdown) on send and edit
 - Per-user cooldowns (`@app.command("ping", cooldown=5)`)
 - Per-chat/user state storage (`ctx.state`)
@@ -121,6 +123,27 @@ async def confirm(ctx):
 @app.edited()
 async def on_edit(ctx):
     print(f"{ctx.user_id} edited: {ctx.text}")
+```
+
+**Albums and media groups** — all photos of one album arrive as one event:
+
+```python
+@app.album()
+async def on_album(ctx):
+    for message in ctx.messages:
+        await ctx.client.download_media(message, "downloads", backend=ctx.backend)
+```
+
+**Chat actions** — joins, leaves, title changes, and pins:
+
+```python
+@app.chat_action("join", "leave")
+async def on_member_change(ctx):
+    await ctx.reply(f"Welcome, <@{ctx.user_id}>!")
+
+@app.chat_action("title")
+async def on_title(ctx):
+    print(f"Chat renamed to: {ctx.text}")
 ```
 
 **Filters and owner-only commands:**
@@ -232,9 +255,9 @@ Developer code
 
 ## Project status
 
-- **v0.2.0 (current):** unified bot + userbot API, commands/buttons/inline/edited handlers, filters, middleware, plugins, scheduler, cooldowns, state storage, reactions, `parse_mode`, request queue, CLI login
-- **Planned:** webhook support for the bot backend, album/media-group handlers, chat-action events (joins, leaves, title changes)
-- Known limit: bot-backend join/leave events use service messages, so they need no special bot permissions but are less rich than `chat_member` updates
+- **v0.2.0 (current):** unified bot + userbot API, commands/buttons/inline/edited/album/chat-action handlers, filters, middleware, plugins, scheduler, cooldowns, state storage, reactions, `parse_mode`, request queue, CLI login
+- **Planned:** webhook support for the bot backend
+- Known limit: bot-backend chat actions use service messages, so they need no special bot permissions but are less rich than `chat_member` updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history. Bug reports and pull requests are welcome — fork the repo, make a branch, and open a PR.
 

@@ -52,6 +52,7 @@ class UnifiedClient:
             self.config.identical_message_limit,
             self.config.identical_message_window,
         )
+        self._album_buffers: dict[tuple[int, str], dict[str, Any]] = {}
 
     async def start(self, router: Router) -> None:
         """Initialize enabled backends and start listening."""
@@ -69,7 +70,10 @@ class UnifiedClient:
         from aiogram import Bot, Dispatcher
         from aiogram.exceptions import TelegramUnauthorizedError
 
-        self.bot = Bot(token=self.config.bot_token)
+        token = self.config.bot_token
+        if token is None:
+            raise ConfigurationError("Bot backend is not enabled.")
+        self.bot = Bot(token=token)
         try:
             await self.bot.get_me()
         except TelegramUnauthorizedError as exc:
@@ -178,6 +182,8 @@ class UnifiedClient:
 
         self.user_client.add_event_handler(self._on_user_message, events.NewMessage())
         self.user_client.add_event_handler(self._on_user_edited, events.MessageEdited())
+        self.user_client.add_event_handler(self._on_user_album, events.Album())
+        self.user_client.add_event_handler(self._on_user_chat_action, events.ChatAction())
         self.user_client.add_event_handler(self._on_user_callback, events.CallbackQuery())
 
     async def _connect_user_client(self) -> None:
@@ -254,6 +260,11 @@ class UnifiedClient:
         await asyncio.gather(*waiters)
 
     async def stop(self) -> None:
+        for buffer in self._album_buffers.values():
+            timer = buffer.get("timer")
+            if timer is not None:
+                timer.cancel()
+        self._album_buffers.clear()
         if self._request_queue is not None:
             await self._request_queue.join()
         if self._request_queue is not None and self._queue_worker_task is not None:
@@ -272,6 +283,81 @@ class UnifiedClient:
             await self.bot.session.close()
         if self.user_client is not None and self.user_client.is_connected():
             await self.user_client.disconnect()
+
+    def _buffer_bot_album(self, message: Any, media_group_id: Any) -> None:
+        """Buffer an aiogram media-group member until the group stops growing."""
+
+        chat = getattr(message, "chat", None)
+        key = (getattr(chat, "id", 0), str(media_group_id))
+        buffer = self._album_buffers.get(key)
+        if buffer is None:
+            buffer = {"messages": [], "timer": None}
+            self._album_buffers[key] = buffer
+
+        buffer["messages"].append(message)
+        if buffer.get("timer") is not None:
+            buffer["timer"].cancel()
+        buffer["timer"] = asyncio.create_task(
+            self._flush_bot_album_later(key, self.config.album_grouping_delay)
+        )
+
+    async def _flush_bot_album_later(self, key: tuple[int, str], delay: float) -> None:
+        try:
+            await asyncio.sleep(max(delay, 0.01))
+        except asyncio.CancelledError:
+            return
+
+        buffer = self._album_buffers.pop(key, None)
+        if not buffer:
+            return
+        await self._flush_bot_album(buffer["messages"])
+
+    async def _flush_bot_album(self, messages: list[Any]) -> None:
+        router = self._router
+        if router is None or not messages:
+            return
+
+        async def process() -> None:
+            first = messages[0]
+            chat = getattr(first, "chat", None)
+            text = getattr(first, "text", None) or getattr(first, "caption", None) or ""
+            ctx = Context(
+                app=self.app,
+                client=self,
+                backend="bot",
+                message=first,
+                messages=messages,
+                chat_id=getattr(chat, "id", 0),
+                user_id=getattr(getattr(first, "from_user", None), "id", None),
+                text=text,
+                message_id=getattr(first, "message_id", None),
+                chat_type=str(getattr(chat, "type", "unknown")),
+                event=messages,
+            )
+            await router.dispatch_album(ctx)
+
+        await self._dispatch_update("album_flush", process)
+
+    @staticmethod
+    def _bot_chat_action_events(message: Any) -> list[tuple[str, int | None, str]]:
+        """Map aiogram service-message attributes to unified (kind, user_id, text) tuples."""
+
+        events: list[tuple[str, int | None, str]] = []
+        new_members = getattr(message, "new_chat_members", None)
+        if new_members:
+            events.extend(("join", getattr(member, "id", None), "") for member in new_members)
+        left = getattr(message, "left_chat_member", None)
+        if left is not None:
+            events.append(("leave", getattr(left, "id", None), ""))
+        title = getattr(message, "new_chat_title", None)
+        if title:
+            actor = getattr(message, "from_user", None)
+            events.append(("title", getattr(actor, "id", None), str(title)))
+        pinned = getattr(message, "pinned_message", None)
+        if pinned is not None:
+            actor = getattr(message, "from_user", None)
+            events.append(("pin", getattr(actor, "id", None), getattr(pinned, "text", None) or ""))
+        return events
 
     async def _dispatch_update(self, label: str, callback: Any) -> None:
         try:
@@ -298,6 +384,33 @@ class UnifiedClient:
                 return
 
             chat = getattr(message, "chat", None)
+
+            # Media groups arrive as separate messages; buffer and dispatch as one album.
+            media_group_id = getattr(message, "media_group_id", None)
+            if media_group_id:
+                self._buffer_bot_album(message, media_group_id)
+                return
+
+            # Service messages carry chat actions (join/leave/title/pin).
+            action_events = self._bot_chat_action_events(message)
+            if action_events:
+                for kind, user_id, action_text in action_events:
+                    action_ctx = Context(
+                        app=self.app,
+                        client=self,
+                        backend="bot",
+                        message=message,
+                        chat_id=getattr(chat, "id", 0),
+                        user_id=user_id,
+                        text=action_text,
+                        message_id=getattr(message, "message_id", None),
+                        chat_type=str(getattr(chat, "type", "unknown")),
+                        chat_action=kind,
+                        event=message,
+                    )
+                    await router.dispatch_chat_action(action_ctx)
+                return
+
             text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
             parsed = parse_command(text, self.config.command_prefixes)
             ctx = Context(
@@ -442,6 +555,87 @@ class UnifiedClient:
             await router.dispatch_edited(ctx)
 
         await self._dispatch_update("_on_user_edited", process)
+
+    async def _on_user_album(self, event: Any) -> None:
+        if self._router is None:
+            return
+
+        router = self._router
+        if router is None:
+            return
+
+        async def process() -> None:
+            messages = list(getattr(event, "messages", None) or [])
+            if not messages:
+                return
+
+            chat = await event.get_chat() if hasattr(event, "get_chat") else None
+            first = messages[0]
+            text = getattr(first, "raw_text", None) or ""
+            ctx = Context(
+                app=self.app,
+                client=self,
+                backend="userbot",
+                message=first,
+                messages=messages,
+                chat_id=getattr(event, "chat_id", 0),
+                user_id=getattr(first, "sender_id", None),
+                text=text,
+                message_id=getattr(first, "id", None),
+                chat_type=self._telethon_chat_type(chat),
+                event=event,
+            )
+            await router.dispatch_album(ctx)
+
+        await self._dispatch_update("_on_user_album", process)
+
+    async def _on_user_chat_action(self, event: Any) -> None:
+        if self._router is None:
+            return
+
+        router = self._router
+        if router is None:
+            return
+
+        async def process() -> None:
+            actions = self._telethon_chat_actions(event)
+            if not actions:
+                return
+
+            chat = await event.get_chat() if hasattr(event, "get_chat") else None
+            for kind, user_id, text in actions:
+                ctx = Context(
+                    app=self.app,
+                    client=self,
+                    backend="userbot",
+                    message=getattr(event, "action_message", None),
+                    chat_id=getattr(event, "chat_id", 0),
+                    user_id=user_id,
+                    text=text,
+                    chat_type=self._telethon_chat_type(chat),
+                    chat_action=kind,
+                    event=event,
+                )
+                await router.dispatch_chat_action(ctx)
+
+        await self._dispatch_update("_on_user_chat_action", process)
+
+    @staticmethod
+    def _telethon_chat_actions(event: Any) -> list[tuple[str, int | None, str]]:
+        """Map a Telethon ChatAction event to unified (kind, user_id, text) tuples."""
+
+        actions: list[tuple[str, int | None, str]] = []
+        user_ids = list(getattr(event, "user_ids", None) or [])
+        if getattr(event, "user_joined", False) or getattr(event, "user_added", False):
+            actions.extend(("join", user_id, "") for user_id in user_ids)
+        if getattr(event, "user_left", False) or getattr(event, "user_kicked", False):
+            actions.extend(("leave", user_id, "") for user_id in user_ids)
+        title = getattr(event, "new_title", None)
+        if title:
+            actions.append(("title", None, str(title)))
+        if getattr(event, "new_pin", False):
+            actions.append(("pin", None, ""))
+        return actions
 
     async def _on_user_message(self, event: Any) -> None:
         router = self._router
@@ -1021,40 +1215,46 @@ class UnifiedClient:
         if high > 0:
             await asyncio.sleep(random.uniform(low, high))
 
-    async def _perform_with_retry(self, label: str, backend: str, operation: Any) -> Any:
+    @staticmethod
+    def _flood_wait_error_classes() -> tuple[type[Exception], ...]:
+        """Collect flood-wait exception classes from whichever backends are installed."""
+
+        classes: list[type[Exception]] = []
         try:
             from telethon.errors import FloodWaitError
-        except Exception:  # pragma: no cover - optional while telethon is unavailable
-            FloodWaitError = None
 
+            classes.append(FloodWaitError)
+        except ImportError:  # pragma: no cover - optional while telethon is unavailable
+            pass
         try:
             from aiogram.exceptions import TelegramRetryAfter
-        except Exception:  # pragma: no cover - optional while aiogram is unavailable
-            TelegramRetryAfter = None
+
+            classes.append(TelegramRetryAfter)
+        except ImportError:  # pragma: no cover - optional while aiogram is unavailable
+            pass
+        return tuple(classes)
+
+    async def _perform_with_retry(self, label: str, backend: str, operation: Any) -> Any:
+        flood_classes = self._flood_wait_error_classes()
 
         last_error: Exception | None = None
         for attempt in range(1, self.config.max_retries + 1):
             try:
                 return await operation()
             except Exception as exc:
-                retry_after = None
-                if FloodWaitError is not None and isinstance(exc, FloodWaitError):
+                retry_after: int | None = None
+                if flood_classes and isinstance(exc, flood_classes):
                     last_error = exc
-                    retry_after = max(int(getattr(exc, "seconds", 0)), 1)
-                    self.logger.warning("Flood wait triggered (%s seconds)", retry_after)
-                    await asyncio.sleep(retry_after)
-                elif TelegramRetryAfter is not None and isinstance(exc, TelegramRetryAfter):
-                    last_error = exc
-                    retry_after = max(int(getattr(exc, "retry_after", 0)), 1)
+                    seconds = getattr(exc, "seconds", None)
+                    if seconds is None:
+                        seconds = getattr(exc, "retry_after", None)
+                    retry_after = max(int(seconds or 0), 1)
                     self.logger.warning("Flood wait triggered (%s seconds)", retry_after)
                     await asyncio.sleep(retry_after)
                 elif isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)):
                     last_error = exc
                 else:
                     raise
-
-                if retry_after is None:
-                    last_error = exc
 
             if attempt < self.config.max_retries:
                 self.logger.info("Retrying request: %s", label)
