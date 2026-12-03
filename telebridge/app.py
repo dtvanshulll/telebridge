@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import signal
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from telebridge.client import UnifiedClient
 from telebridge.config import TeleBridgeConfig, load_config
@@ -14,6 +16,7 @@ from telebridge.logger import configure_logging
 from telebridge.plugin_loader import PluginLoader
 from telebridge.router import Router
 from telebridge.scheduler import Scheduler
+from telebridge.state import StateStore
 
 TaskCallback = Callable[[], Awaitable[Any]]
 MiddlewareCallback = Callable[[Any, Callable[[], Awaitable[Any]]], Awaitable[Any]]
@@ -29,7 +32,9 @@ class TeleBridgeApp:
         self.scheduler = Scheduler(self.logger)
         self.plugin_loader = PluginLoader(self.logger)
         self.client = UnifiedClient(self, self.config, self.logger)
+        self.state = StateStore()
         self._plugins_loaded = False
+        self._stop_event: asyncio.Event | None = None
 
     def _refresh_runtime(self) -> None:
         self.logger = configure_logging(self.config.log_level)
@@ -60,7 +65,7 @@ class TeleBridgeApp:
         queue_size: int | None = None,
         identical_message_limit: int | None = None,
         identical_message_window: float | None = None,
-    ) -> "TeleBridgeApp":
+    ) -> TeleBridgeApp:
         """Load configuration and rebuild runtime state."""
 
         self.config = load_config(
@@ -94,24 +99,36 @@ class TeleBridgeApp:
         self,
         *items: Any,
         owner: bool = False,
+        cooldown: float = 0.0,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-        """Register a command callback."""
+        """Register a command callback with an optional per-chat/user cooldown."""
 
-        return self.router.command(*items, owner=owner)
+        return self.router.command(*items, owner=owner, cooldown=cooldown)
 
     def button(
         self,
         *items: Any,
         owner: bool = False,
+        cooldown: float = 0.0,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-        """Register a callback button handler."""
+        """Register a callback button handler with an optional cooldown."""
 
-        return self.router.button(*items, owner=owner)
+        return self.router.button(*items, owner=owner, cooldown=cooldown)
 
     def inline(self, *filters: Any, owner: bool = False) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
         """Register an inline query handler."""
 
         return self.router.inline(*filters, owner=owner)
+
+    def edited(self, *filters: Any, owner: bool = False) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+        """Register an edited-message handler (all matching handlers run)."""
+
+        return self.router.edited(*filters, owner=owner)
+
+    async def set_commands(self, commands: list[tuple[str, str]]) -> Any:
+        """Register the bot's command menu, e.g. ``await app.set_commands([("start", "Start the bot")])``."""
+
+        return await self.client.set_bot_commands(commands)
 
     def middleware(self, func: MiddlewareCallback) -> MiddlewareCallback:
         """Register a middleware callback."""
@@ -138,16 +155,16 @@ class TeleBridgeApp:
         self._validate_plugins_dir()
 
     def _validate_dependencies(self) -> None:
-        missing: list[str] = []
+        missing: list[tuple[str, str]] = []
         if self.config.bot_enabled and importlib.util.find_spec("aiogram") is None:
-            missing.append("aiogram>=3.0")
+            missing.append(("aiogram", "pip install 'telebridge[bot]'"))
         if self.config.userbot_enabled and importlib.util.find_spec("telethon") is None:
-            missing.append("telethon>=1.30")
+            missing.append(("telethon", "pip install 'telebridge[userbot]'"))
         if missing:
-            joined = ", ".join(missing)
+            joined = "\n".join(f"  - {name}: install with {hint}" for name, hint in missing)
             raise ConfigurationError(
-                f"Missing runtime dependencies: {joined}\n"
-                "Install the required packages before starting TeleBridge."
+                f"Missing runtime dependencies:\n{joined}\n"
+                "Install the required extras before starting TeleBridge."
             )
 
     def _validate_plugins_dir(self) -> None:
@@ -198,7 +215,7 @@ class TeleBridgeApp:
 
             await self.scheduler.start()
             self.logger.info("Scheduler started")
-            await self.client.idle()
+            await self._wait_until_stopped()
         except TeleBridgeError as exc:
             self.logger.error("%s", exc)
             raise
@@ -210,6 +227,45 @@ class TeleBridgeApp:
         finally:
             await self.scheduler.stop()
             await self.client.stop()
+
+    def _install_signal_handlers(self) -> None:
+        """Stop cleanly on SIGINT/SIGTERM where the platform supports it."""
+
+        try:
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, self._request_stop)
+        except (NotImplementedError, RuntimeError, ValueError):
+            # Windows and some embedded loops do not support add_signal_handler;
+            # Ctrl+C still reaches run()'s KeyboardInterrupt handling there.
+            self.logger.debug("Signal handlers not installed on this platform")
+
+    def _request_stop(self) -> None:
+        if self._stop_event is not None:
+            self.logger.info("Shutdown signal received, stopping TeleBridge")
+            self._stop_event.set()
+
+    async def _wait_until_stopped(self) -> None:
+        """Wait for backends to finish or for a shutdown signal, whichever comes first."""
+
+        self._stop_event = asyncio.Event()
+        self._install_signal_handlers()
+
+        idle_task = asyncio.create_task(self.client.idle())
+        stop_task = asyncio.create_task(self._stop_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {idle_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                result = task.result()
+                if result is not None:
+                    self.logger.debug("Backend finished: %s", result)
+        finally:
+            self._stop_event = None
 
     async def serve(self) -> None:
         """Start plugins, backends, and background tasks."""
@@ -226,4 +282,7 @@ class TeleBridgeApp:
             self.logger.error("%s", exc)
             raise
 
-        asyncio.run(self._serve(validate_startup=False))
+        try:
+            asyncio.run(self._serve(validate_startup=False))
+        except KeyboardInterrupt:
+            self.logger.info("Shutdown requested (Ctrl+C), stopping TeleBridge")

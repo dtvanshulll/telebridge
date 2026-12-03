@@ -68,6 +68,10 @@ class StubClient:
         self.calls.append(("answer_callback", {"callback_query": callback_query, **kwargs}))
         return True
 
+    async def set_reaction(self, chat_id: int, message_id: int, emoji: str, **kwargs):
+        self.calls.append(("set_reaction", {"chat_id": chat_id, "message_id": message_id, "emoji": emoji, **kwargs}))
+        return True
+
     async def is_chat_admin(self, chat_id: int, user_id: int | None, **kwargs) -> bool:
         self.calls.append(("is_chat_admin", {"chat_id": chat_id, "user_id": user_id, **kwargs}))
         return self.admin
@@ -103,7 +107,7 @@ def build_context(
 
 def test_app_instance_loads():
     assert isinstance(app, TeleBridgeApp)
-    assert version == "0.1.0"
+    assert version == "0.2.0"
 
 
 def test_command_decorator_registers_handler():
@@ -363,7 +367,176 @@ async def test_duplicate_message_tracker_and_window_limiter():
     tracker = DuplicateMessageTracker(limit=2, period=60.0)
     limiter = SlidingWindowRateLimiter(max_calls=1, period=0.01)
 
+    # ``limit`` identical payloads are free; the next repeat gets a cooldown.
+    assert await tracker.extra_delay("hello") == 0.0
     assert await tracker.extra_delay("hello") == 0.0
     assert await tracker.extra_delay("hello") > 0.0
     assert await limiter.wait_for_slot() == 0.0
     assert await limiter.wait_for_slot() > 0.0
+
+
+@pytest.mark.asyncio
+async def test_edited_handler_dispatch_runs_all_matching_handlers():
+    local_app = TeleBridgeApp()
+    seen: list[str] = []
+
+    @local_app.edited()
+    async def on_edit_one(ctx):
+        seen.append("one")
+
+    @local_app.edited(filters.private)
+    async def on_edit_two(ctx):
+        seen.append("two")
+
+    @local_app.edited(filters.group)
+    async def on_edit_group(ctx):
+        seen.append("group")
+
+    client = StubClient()
+    ctx = build_context(local_app=local_app, client=client, text="edited body")
+
+    handled = await local_app.router.dispatch_edited(ctx)
+    assert handled is True
+    assert seen == ["one", "two"]
+
+    group_ctx = build_context(local_app=local_app, client=client, chat_type="supergroup")
+    seen.clear()
+    await local_app.router.dispatch_edited(group_ctx)
+    assert seen == ["one", "group"]
+
+
+@pytest.mark.asyncio
+async def test_client_edited_update_handlers_dispatch():
+    logger = configure_logging("DEBUG", "telebridge-test-edited")
+    runtime_app = SimpleNamespace(config=TeleBridgeConfig())
+    client = UnifiedClient(runtime_app, runtime_app.config, logger)
+
+    dispatched: list[object] = []
+
+    class RecordingRouter:
+        async def dispatch_edited(self, ctx):
+            dispatched.append(ctx)
+
+    client._router = RecordingRouter()
+
+    await client._on_bot_edited(
+        SimpleNamespace(
+            text="updated text",
+            caption=None,
+            chat=SimpleNamespace(id=100, type="private"),
+            from_user=SimpleNamespace(id=200),
+            message_id=7,
+        )
+    )
+    await client._on_user_edited(
+        SimpleNamespace(raw_text="updated text", chat_id=100, message=SimpleNamespace(id=7, sender_id=200))
+    )
+
+    assert len(dispatched) == 2
+    assert dispatched[0].backend == "bot"
+    assert dispatched[0].message_id == 7
+    assert dispatched[1].backend == "userbot"
+
+
+@pytest.mark.asyncio
+async def test_context_react_calls_client_set_reaction():
+    local_app = TeleBridgeApp()
+    client = StubClient()
+    ctx = build_context(local_app=local_app, client=client)
+
+    await ctx.react("👍")
+
+    kind, payload = client.calls[-1]
+    assert kind == "set_reaction"
+    assert payload["chat_id"] == 100
+    assert payload["message_id"] == 55
+    assert payload["emoji"] == "👍"
+    assert payload["backend"] == "bot"
+
+
+@pytest.mark.asyncio
+async def test_reply_and_edit_forward_parse_mode():
+    local_app = TeleBridgeApp()
+    client = StubClient()
+    ctx = build_context(local_app=local_app, client=client)
+
+    await ctx.reply("<b>hello</b>", parse_mode="HTML")
+    kind, payload = client.calls[-1]
+    assert kind == "send_message"
+    assert payload["parse_mode"] == "HTML"
+
+    await ctx.edit("<i>updated</i>", parse_mode="HTML")
+    kind, payload = client.calls[-1]
+    assert kind == "edit_message"
+    assert payload["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_command_cooldown_blocks_repeat_within_window():
+    local_app = TeleBridgeApp()
+    calls: list[int] = []
+
+    @local_app.command("ping", cooldown=60.0)
+    async def ping(ctx):
+        calls.append(1)
+
+    client = StubClient()
+
+    first = build_context(local_app=local_app, client=client, text="/ping", user_id=1)
+    assert await local_app.router.dispatch_message(first) is True
+    assert len(calls) == 1
+
+    # Same user within the cooldown window: handler is skipped.
+    repeat = build_context(local_app=local_app, client=client, text="/ping", user_id=1)
+    assert await local_app.router.dispatch_message(repeat) is False
+    assert len(calls) == 1
+
+    # A different user is not affected by the first user's cooldown.
+    other = build_context(local_app=local_app, client=client, text="/ping", user_id=2)
+    assert await local_app.router.dispatch_message(other) is True
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_button_cooldown_blocks_repeat_within_window():
+    local_app = TeleBridgeApp()
+    calls: list[int] = []
+
+    @local_app.button("confirm", cooldown=60.0)
+    async def confirm(ctx):
+        calls.append(1)
+
+    client = StubClient()
+    first = build_context(local_app=local_app, client=client, callback_data="confirm")
+    assert await local_app.router.dispatch_button(first) is True
+
+    repeat = build_context(local_app=local_app, client=client, callback_data="confirm")
+    assert await local_app.router.dispatch_button(repeat) is False
+    assert len(calls) == 1
+
+
+def test_negative_cooldown_rejected():
+    local_app = TeleBridgeApp()
+    with pytest.raises(ValueError, match="Cooldown"):
+        @local_app.command("x", cooldown=-1.0)
+        async def x(ctx):
+            return ctx
+
+
+@pytest.mark.asyncio
+async def test_context_state_is_scoped_per_backend_chat_and_user():
+    local_app = TeleBridgeApp()
+    client = StubClient()
+    ctx_one = build_context(local_app=local_app, client=client, user_id=1)
+    ctx_two = build_context(local_app=local_app, client=client, user_id=2)
+
+    ctx_one.state["step"] = "awaiting_email"
+    assert ctx_one.state == {"step": "awaiting_email"}
+    assert ctx_two.state == {}
+
+    # Same key returns the same dict.
+    assert ctx_one.state is local_app.state.get(("bot", 100, 1))
+
+    cleared = local_app.state.clear(("bot", 100, 1))
+    assert cleared == {"step": "awaiting_email"}
+    assert ctx_one.state == {}

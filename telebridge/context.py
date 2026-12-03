@@ -19,10 +19,16 @@ class MessageHandle:
     message_id: int | None
     raw_message: Any = None
 
-    async def edit(self, text: str) -> Any:
+    async def edit(self, text: str, *, parse_mode: str | None = None) -> Any:
         if self.message_id is None:
             raise ValueError("Cannot edit a message without a message_id")
-        return await self.client.edit_message(self.chat_id, self.message_id, text, backend=self.backend)
+        return await self.client.edit_message(
+            self.chat_id,
+            self.message_id,
+            text,
+            backend=self.backend,
+            parse_mode=parse_mode,
+        )
 
     async def delete(self) -> Any:
         if self.message_id is None:
@@ -60,12 +66,27 @@ class Context:
     def is_group(self) -> bool:
         return self.chat_type in {"group", "supergroup"}
 
+    @property
+    def state(self) -> dict[str, Any]:
+        """Per-chat/user state dict backed by the app's in-memory StateStore.
+
+        Example:
+
+            ctx.state["step"] = "awaiting_email"
+        """
+
+        store = getattr(self.app, "state", None)
+        if store is None:
+            raise RuntimeError("The app does not expose a StateStore instance.")
+        return store.get((self.backend, self.chat_id, self.user_id))
+
     async def reply(
         self,
         text: str,
         *,
         buttons: list[Any] | None = None,
         keyboard: list[list[str]] | None = None,
+        parse_mode: str | None = None,
     ) -> MessageHandle:
         """Reply to the current event."""
 
@@ -76,9 +97,10 @@ class Context:
             reply_to_message_id=self.message_id,
             buttons=buttons,
             keyboard=keyboard,
+            parse_mode=parse_mode,
         )
 
-    async def edit(self, text: str) -> Any:
+    async def edit(self, text: str, *, parse_mode: str | None = None) -> Any:
         """Edit the current message if supported."""
 
         if self.message_id is None:
@@ -88,6 +110,20 @@ class Context:
             self.message_id,
             text,
             backend=self.backend,
+            parse_mode=parse_mode,
+        )
+
+    async def react(self, emoji: str, *, is_big: bool = False) -> Any:
+        """React to the current message with an emoji."""
+
+        if self.message_id is None:
+            raise ValueError("Cannot react to a message without a message_id")
+        return await self.client.set_reaction(
+            self.chat_id,
+            self.message_id,
+            emoji,
+            backend=self.backend,
+            is_big=is_big,
         )
 
     async def delete(self) -> Any:

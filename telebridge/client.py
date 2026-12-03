@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from getpass import getpass
-from pathlib import Path
 import random
 from dataclasses import dataclass
+from getpass import getpass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from telebridge.context import Context, MessageHandle
@@ -32,7 +32,7 @@ class QueuedRequest:
 class UnifiedClient:
     """Bridge bot and userbot backends behind one API."""
 
-    def __init__(self, app: Any, config: "TeleBridgeConfig", logger: Any) -> None:
+    def __init__(self, app: Any, config: TeleBridgeConfig, logger: Any) -> None:
         self.app = app
         self.config = config
         self.logger = logger
@@ -53,7 +53,7 @@ class UnifiedClient:
             self.config.identical_message_window,
         )
 
-    async def start(self, router: "Router") -> None:
+    async def start(self, router: Router) -> None:
         """Initialize enabled backends and start listening."""
 
         self._router = router
@@ -89,6 +89,7 @@ class UnifiedClient:
 
         self.dispatcher = Dispatcher()
         self.dispatcher.message.register(self._on_bot_message)
+        self.dispatcher.edited_message.register(self._on_bot_edited)
         self.dispatcher.callback_query.register(self._on_bot_callback)
         self.dispatcher.inline_query.register(self._on_bot_inline_query)
         self._bot_polling_task = asyncio.create_task(self.dispatcher.start_polling(self.bot))
@@ -176,6 +177,7 @@ class UnifiedClient:
             ) from exc
 
         self.user_client.add_event_handler(self._on_user_message, events.NewMessage())
+        self.user_client.add_event_handler(self._on_user_edited, events.MessageEdited())
         self.user_client.add_event_handler(self._on_user_callback, events.CallbackQuery())
 
     async def _connect_user_client(self) -> None:
@@ -286,7 +288,8 @@ class UnifiedClient:
         return str(data)
 
     async def _on_bot_message(self, message: Any) -> None:
-        if self._router is None:
+        router = self._router
+        if router is None:
             return
 
         async def process() -> None:
@@ -312,12 +315,13 @@ class UnifiedClient:
                 parsed_command=parsed,
                 event=message,
             )
-            await self._router.dispatch_message(ctx)
+            await router.dispatch_message(ctx)
 
         await self._dispatch_update("_on_bot_message", process)
 
     async def _on_bot_callback(self, query: Any) -> None:
-        if self._router is None:
+        router = self._router
+        if router is None:
             return
 
         async def process() -> None:
@@ -342,12 +346,13 @@ class UnifiedClient:
                 callback_query=query,
                 event=query,
             )
-            await self._router.dispatch_button(ctx)
+            await router.dispatch_button(ctx)
 
         await self._dispatch_update("_on_bot_callback", process)
 
     async def _on_bot_inline_query(self, query: Any) -> None:
-        if self._router is None:
+        router = self._router
+        if router is None:
             return
 
         async def process() -> None:
@@ -368,13 +373,79 @@ class UnifiedClient:
                 inline_query=query,
                 event=query,
             )
-            results = await self._router.dispatch_inline(ctx)
+            results = await router.dispatch_inline(ctx)
             await self.answer_inline_query(query, results)
 
         await self._dispatch_update("_on_bot_inline_query", process)
 
+    async def _on_bot_edited(self, message: Any) -> None:
+        router = self._router
+        if router is None:
+            return
+
+        async def process() -> None:
+            if message is None:
+                self.logger.warning("Malformed bot edited message received")
+                return
+
+            chat = getattr(message, "chat", None)
+            text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
+            parsed = parse_command(text, self.config.command_prefixes)
+            ctx = Context(
+                app=self.app,
+                client=self,
+                backend="bot",
+                message=message,
+                chat_id=getattr(chat, "id", 0),
+                user_id=getattr(getattr(message, "from_user", None), "id", None),
+                text=text,
+                message_id=getattr(message, "message_id", None),
+                chat_type=str(getattr(chat, "type", "unknown")),
+                command=parsed.name if parsed else None,
+                args=parsed.args if parsed else [],
+                parsed_command=parsed,
+                event=message,
+            )
+            await router.dispatch_edited(ctx)
+
+        await self._dispatch_update("_on_bot_edited", process)
+
+    async def _on_user_edited(self, event: Any) -> None:
+        router = self._router
+        if router is None:
+            return
+
+        async def process() -> None:
+            if event is None:
+                self.logger.warning("Malformed user edited message received")
+                return
+
+            text = getattr(event, "raw_text", None) or ""
+            parsed = parse_command(text, self.config.command_prefixes)
+            chat = await event.get_chat() if hasattr(event, "get_chat") else None
+            message = getattr(event, "message", None)
+            ctx = Context(
+                app=self.app,
+                client=self,
+                backend="userbot",
+                message=message,
+                chat_id=getattr(event, "chat_id", 0),
+                user_id=getattr(message, "sender_id", None),
+                text=text,
+                message_id=getattr(message, "id", None),
+                chat_type=self._telethon_chat_type(chat),
+                command=parsed.name if parsed else None,
+                args=parsed.args if parsed else [],
+                parsed_command=parsed,
+                event=event,
+            )
+            await router.dispatch_edited(ctx)
+
+        await self._dispatch_update("_on_user_edited", process)
+
     async def _on_user_message(self, event: Any) -> None:
-        if self._router is None:
+        router = self._router
+        if router is None:
             return
 
         async def process() -> None:
@@ -404,12 +475,13 @@ class UnifiedClient:
                 parsed_command=parsed,
                 event=event,
             )
-            await self._router.dispatch_message(ctx)
+            await router.dispatch_message(ctx)
 
         await self._dispatch_update("_on_user_message", process)
 
     async def _on_user_callback(self, event: Any) -> None:
-        if self._router is None:
+        router = self._router
+        if router is None:
             return
 
         async def process() -> None:
@@ -434,7 +506,7 @@ class UnifiedClient:
                 callback_query=event,
                 event=event,
             )
-            await self._router.dispatch_button(ctx)
+            await router.dispatch_button(ctx)
 
         await self._dispatch_update("_on_user_callback", process)
 
@@ -447,6 +519,7 @@ class UnifiedClient:
         reply_to_message_id: int | None = None,
         buttons: list[Any] | None = None,
         keyboard: list[list[str]] | None = None,
+        parse_mode: str | None = None,
     ) -> MessageHandle:
         if backend == "bot":
             if self.bot is None:
@@ -458,6 +531,7 @@ class UnifiedClient:
                     text,
                     reply_to_message_id=reply_to_message_id,
                     reply_markup=markup,
+                    parse_mode=parse_mode,
                 ),
                 label="send_message",
                 backend=backend,
@@ -469,7 +543,13 @@ class UnifiedClient:
             raise ConfigurationError("Userbot backend is not enabled.")
         markup = self._build_userbot_markup(buttons=buttons, keyboard=keyboard)
         raw = await self.safe_request(
-            lambda: self.user_client.send_message(chat_id, text, reply_to=reply_to_message_id, buttons=markup),
+            lambda: self.user_client.send_message(
+                chat_id,
+                text,
+                reply_to=reply_to_message_id,
+                buttons=markup,
+                parse_mode=parse_mode,
+            ),
             label="send_message",
             backend=backend,
             signature=self._message_signature(text=text),
@@ -592,12 +672,25 @@ class UnifiedClient:
         )
         return self._wrap_message(raw, backend, chat_id)
 
-    async def edit_message(self, chat_id: int, message_id: int, text: str, *, backend: str) -> Any:
+    async def edit_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        backend: str,
+        parse_mode: str | None = None,
+    ) -> Any:
         if backend == "bot":
             if self.bot is None:
                 raise ConfigurationError("Bot backend is not enabled.")
             return await self.safe_request(
-                lambda: self.bot.edit_message_text(text, chat_id=chat_id, message_id=message_id),
+                lambda: self.bot.edit_message_text(
+                    text,
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    parse_mode=parse_mode,
+                ),
                 label="edit_message",
                 backend=backend,
             )
@@ -605,9 +698,67 @@ class UnifiedClient:
         if self.user_client is None:
             raise ConfigurationError("Userbot backend is not enabled.")
         return await self.safe_request(
-            lambda: self.user_client.edit_message(chat_id, message_id, text),
+            lambda: self.user_client.edit_message(chat_id, message_id, text, parse_mode=parse_mode),
             label="edit_message",
             backend=backend,
+        )
+
+    async def set_reaction(
+        self,
+        chat_id: int,
+        message_id: int,
+        emoji: str,
+        *,
+        backend: str,
+        is_big: bool = False,
+    ) -> Any:
+        """React to a message with an emoji (Bot API 7.0+ / Telethon SendReaction)."""
+
+        if backend == "bot":
+            if self.bot is None:
+                raise ConfigurationError("Bot backend is not enabled.")
+            from aiogram.types import ReactionTypeEmoji
+
+            return await self.safe_request(
+                lambda: self.bot.set_message_reaction(
+                    chat_id,
+                    message_id,
+                    reaction=[ReactionTypeEmoji(emoji=emoji)],
+                    is_big=is_big,
+                ),
+                label="set_reaction",
+                backend=backend,
+            )
+
+        if self.user_client is None:
+            raise ConfigurationError("Userbot backend is not enabled.")
+        from telethon.tl.functions.messages import SendReactionRequest
+        from telethon.tl.types import ReactionEmoji
+
+        return await self.safe_request(
+            lambda: self.user_client(
+                SendReactionRequest(
+                    peer=chat_id,
+                    msg_id=message_id,
+                    reaction=[ReactionEmoji(emoticon=emoji)],
+                )
+            ),
+            label="set_reaction",
+            backend=backend,
+        )
+
+    async def set_bot_commands(self, commands: list[tuple[str, str]]) -> Any:
+        """Register the bot's command menu (Bot API only; userbots cannot)."""
+
+        if self.bot is None:
+            raise ConfigurationError("Bot backend is not enabled.")
+        from aiogram.types import BotCommand
+
+        payload = [BotCommand(command=str(name), description=str(desc)) for name, desc in commands]
+        return await self.safe_request(
+            lambda: self.bot.set_my_commands(payload),
+            label="set_bot_commands",
+            backend="bot",
         )
 
     async def delete_message(self, chat_id: int, message_id: int, *, backend: str) -> Any:
@@ -822,7 +973,7 @@ class UnifiedClient:
                 result = await self._perform_with_retry(request.label, request.backend, request.operation)
                 if not request.future.cancelled():
                     request.future.set_result(result)
-                self.logger.info("Request executed: %s", request.label)
+                self.logger.debug("Request executed: %s", request.label)
             except Exception as exc:
                 self.logger.error("Request failed: %s", request.label, exc_info=True)
                 if not request.future.cancelled():
@@ -850,18 +1001,20 @@ class UnifiedClient:
                 future=future,
             )
         )
-        self.logger.info("Request queued: %s", label)
+        self.logger.debug("Request queued: %s", label)
         return await future
 
     async def _apply_safety_controls(self, signature: str | None) -> None:
-        waited_minute = await self._minute_limiter.wait_for_slot()
-        waited_interval = await self._interval_limiter.wait_for_slot()
-        if waited_minute > 0 or waited_interval > 0:
-            self.logger.warning("Rate limit reached")
+        minute_waited = await self._minute_limiter.wait_for_slot()
+        interval_waited = await self._interval_limiter.wait_for_slot()
+        if minute_waited > 0:
+            self.logger.warning("Minute rate limit reached (%s requests per %ss)", self.config.rate_limit, 60)
+        if interval_waited > 0:
+            self.logger.warning("Minimum request interval enforced (%ss)", self.config.min_request_interval)
 
         duplicate_delay = await self._duplicate_tracker.extra_delay(signature)
         if duplicate_delay > 0:
-            self.logger.warning("Rate limit reached")
+            self.logger.warning("Duplicate message cooldown applied (%.1fs)", duplicate_delay)
             await asyncio.sleep(duplicate_delay)
 
         low, high = self.config.delay_range

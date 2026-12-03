@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from telebridge.filters import FILTER_ATTR, HANDLER_ATTR, FilterSpec
 from telebridge.utils import ParsedCommand, error_boundary
@@ -19,6 +22,7 @@ class BaseHandler:
     callback: HandlerCallback
     filters: list[FilterSpec] = field(default_factory=list)
     owner_only: bool = False
+    cooldown: float = 0.0
 
 
 @dataclass(slots=True)
@@ -43,6 +47,12 @@ class InlineHandler(BaseHandler):
         return True
 
 
+@dataclass(slots=True)
+class EditedHandler(BaseHandler):
+    def matches(self, _: Any = None) -> bool:
+        return True
+
+
 class Router:
     """Register and dispatch command handlers, button handlers, and inline handlers."""
 
@@ -51,17 +61,23 @@ class Router:
         self.handlers: list[CommandHandler] = []
         self.button_handlers: list[ButtonHandler] = []
         self.inline_handlers: list[InlineHandler] = []
+        self.edited_handlers: list[EditedHandler] = []
         self.middlewares: list[MiddlewareCallback] = []
+        self._cooldowns: dict[tuple[int, Any, Any], float] = {}
+        self._cooldown_lock = asyncio.Lock()
 
     def command(
         self,
         *items: str | FilterSpec,
         owner: bool = False,
+        cooldown: float = 0.0,
     ) -> Callable[[HandlerCallback], HandlerCallback]:
         names, extra_filters = self._split_items(items)
         normalized = tuple(name.lower() for name in names if name)
         if not normalized:
             raise ValueError("At least one command name is required")
+        if cooldown < 0:
+            raise ValueError("Cooldown must be zero or greater")
 
         def decorator(func: HandlerCallback) -> HandlerCallback:
             handler = CommandHandler(
@@ -69,6 +85,7 @@ class Router:
                 callback=error_boundary(self.logger)(func),
                 filters=self._collect_filters(func, extra_filters),
                 owner_only=owner,
+                cooldown=cooldown,
             )
             self.handlers.append(handler)
             self._track_handler(func, handler)
@@ -83,11 +100,14 @@ class Router:
         self,
         *items: str | FilterSpec,
         owner: bool = False,
+        cooldown: float = 0.0,
     ) -> Callable[[HandlerCallback], HandlerCallback]:
         names, extra_filters = self._split_items(items)
         normalized = tuple(name for name in names if name)
         if not normalized:
             raise ValueError("At least one callback data value is required")
+        if cooldown < 0:
+            raise ValueError("Cooldown must be zero or greater")
 
         def decorator(func: HandlerCallback) -> HandlerCallback:
             handler = ButtonHandler(
@@ -95,6 +115,7 @@ class Router:
                 callback=error_boundary(self.logger)(func),
                 filters=self._collect_filters(func, extra_filters),
                 owner_only=owner,
+                cooldown=cooldown,
             )
             self.button_handlers.append(handler)
             self._track_handler(func, handler)
@@ -123,6 +144,26 @@ class Router:
 
         return decorator
 
+    def edited(
+        self,
+        *filters: FilterSpec,
+        owner: bool = False,
+    ) -> Callable[[HandlerCallback], HandlerCallback]:
+        """Register a handler for edited messages (all matching handlers run)."""
+
+        def decorator(func: HandlerCallback) -> HandlerCallback:
+            handler = EditedHandler(
+                callback=error_boundary(self.logger)(func),
+                filters=self._collect_filters(func, list(filters)),
+                owner_only=owner,
+            )
+            self.edited_handlers.append(handler)
+            self._track_handler(func, handler)
+            self.logger.debug("Edited message handler registered: %s", func.__name__)
+            return func
+
+        return decorator
+
     def middleware(self, func: MiddlewareCallback) -> MiddlewareCallback:
         self.middlewares.append(func)
         self.logger.debug("Middleware registered: %s", func.__name__)
@@ -139,6 +180,8 @@ class Router:
                 continue
             if not await self._passes_filters(handler, ctx):
                 continue
+            if not await self._cooldown_ready(handler, ctx):
+                continue
             await self._run_handler(handler.callback, ctx)
             return True
         parsed = getattr(ctx, "parsed_command", None)
@@ -151,6 +194,8 @@ class Router:
             if not handler.matches(getattr(ctx, "callback_data", None)):
                 continue
             if not await self._passes_filters(handler, ctx):
+                continue
+            if not await self._cooldown_ready(handler, ctx):
                 continue
             await self._run_handler(handler.callback, ctx)
             return True
@@ -172,6 +217,17 @@ class Router:
                 results.append(payload)
         return results
 
+    async def dispatch_edited(self, ctx: Any) -> bool:
+        """Run every edited-message handler whose filters pass."""
+
+        handled = False
+        for handler in self.edited_handlers:
+            if not await self._passes_filters(handler, ctx):
+                continue
+            await self._run_handler(handler.callback, ctx)
+            handled = True
+        return handled
+
     def _split_items(self, items: tuple[str | FilterSpec, ...]) -> tuple[list[str], list[FilterSpec]]:
         names: list[str] = []
         filters: list[FilterSpec] = []
@@ -191,6 +247,26 @@ class Router:
         tracked = list(getattr(func, HANDLER_ATTR, []))
         tracked.append(handler)
         setattr(func, HANDLER_ATTR, tracked)
+
+    async def _cooldown_ready(self, handler: BaseHandler, ctx: Any) -> bool:
+        """Enforce a per-handler, per-chat/user cooldown. True when ready to run."""
+
+        if handler.cooldown <= 0:
+            return True
+
+        key = (id(handler), getattr(ctx, "chat_id", 0), getattr(ctx, "user_id", None))
+        now = time.monotonic()
+        async with self._cooldown_lock:
+            last = self._cooldowns.get(key)
+            if last is not None and now - last < handler.cooldown:
+                self.logger.debug(
+                    "Cooldown active for handler '%s' (%.1fs remaining)",
+                    handler.callback.__name__,
+                    handler.cooldown - (now - last),
+                )
+                return False
+            self._cooldowns[key] = now
+            return True
 
     async def _passes_filters(self, handler: BaseHandler, ctx: Any) -> bool:
         if handler.owner_only:
